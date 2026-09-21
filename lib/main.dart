@@ -12,6 +12,7 @@ import 'services/audio_player_manager.dart';
 import 'services/desktop_lifecycle_manager.dart';
 import 'services/desktop_lyrics_manager.dart';
 import 'services/desktop_media_key_manager.dart';
+import 'services/music_api_service.dart';
 import 'services/mpris_service.dart';
 import 'services/music_audio_handler.dart';
 import 'pages/main_scaffold.dart';
@@ -36,6 +37,8 @@ Future<void> main(List<String> args) async {
   );
 
   final preferences = await SharedPreferences.getInstance();
+  // 同步登录来源标记（cloud_restore 模式下内容功能仅用本地数据）
+  await MusicApiService.loadLoginSource();
   final startMinimized = preferences.getBool('start_minimized') ?? false;
   if (kIsDesktop) {
     await windowManager.ensureInitialized();

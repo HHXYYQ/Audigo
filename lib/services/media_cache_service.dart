@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -69,7 +71,7 @@ class MediaCacheService {
     final requiredRank = minQuality == null ? 0 : _qualityRank[_normalizeQuality(minQuality)] ?? 0;
     File? best;
     var bestRank = 0;
-    for (final entity in _audioDirectory.listSync()) {
+    await for (final entity in _audioDirectory.list()) {
       if (entity is! File) continue;
       final name = p.basename(entity.path);
       final match = pattern.firstMatch(name);
@@ -94,7 +96,7 @@ class MediaCacheService {
     final key = _fileKey(hash);
     final pattern = RegExp(
         '^${RegExp.escape(key)}_(128k|320k|flac)\\.(mp3|flac)(\\.meta)?\$');
-    for (final entity in _audioDirectory.listSync()) {
+    await for (final entity in _audioDirectory.list()) {
       if (entity is! File) continue;
       if (!pattern.hasMatch(p.basename(entity.path))) continue;
       try {
@@ -147,7 +149,26 @@ class MediaCacheService {
         p.join(_audioDirectory.path, '${_fileKey(hash)}_$normalized$extension');
     final target = File(path);
     final metadata = File('$path.meta');
-    if (await _isValidAudio(target, metadata)) return target;
+    final expectedMd5 = _expectedContentMd5(url);
+    if (await _isValidAudio(target, metadata)) {
+      // 内容级校验：酷狗 hash 即文件内容的 MD5，文件头+尺寸校验
+      // 无法发现"头完整但音频帧损坏"的缓存（表现为播放破音）。
+      // 优先比对 .meta 里记录的 md5（写入前已与 CDN hash 核对过，
+      // 零计算成本）；旧格式 meta 无记录才现算一次并回写。
+      if (expectedMd5 == null) return target;
+      final recorded = await _readMetaMd5(metadata);
+      final cachedMd5 =
+          recorded ?? await _fileMd5(target);
+      if (cachedMd5 != null &&
+          cachedMd5.toLowerCase() == expectedMd5.toLowerCase()) {
+        if (recorded == null) {
+          await _writeMetadata(metadata, await target.length(), md5: cachedMd5);
+        }
+        return target;
+      }
+      await _deleteIfExists(target);
+      await _deleteIfExists(metadata);
+    }
 
     await _deleteIfExists(target);
     await _deleteIfExists(metadata);
@@ -167,8 +188,20 @@ class MediaCacheService {
         throw FileSystemException(
             '下载的内容不是无损格式（服务器降级）', temporary.path);
       }
+      // 下载内容与 CDN 声明的文件 hash 不一致 → 下载损坏，
+      // 抛错后由调用方回退到下一个 CDN 副本。
+      String? verifiedMd5;
+      if (expectedMd5 != null) {
+        verifiedMd5 = await _fileMd5(temporary);
+        if (verifiedMd5 != null &&
+            verifiedMd5.toLowerCase() != expectedMd5.toLowerCase()) {
+          throw FileSystemException(
+              '下载的音频内容与 CDN hash 不一致（下载损坏）', temporary.path);
+        }
+      }
       await temporary.rename(target.path);
-      await _writeMetadata(metadata, length);
+      // 把核对过的 md5 记入 meta，后续命中缓存时零成本比对。
+      await _writeMetadata(metadata, length, md5: verifiedMd5 ?? expectedMd5);
       // 缓存写入成功后，就地清理同一首歌更低音质的重复缓存（只留最高音质）。
       await _dedupeAudioByKey(_fileKey(hash));
       return target;
@@ -181,7 +214,6 @@ class MediaCacheService {
   }
 
   /// 读取本地歌词缓存内容（krc/lrc）；无缓存或校验失败返回空串。
-  /// 供云盘同步等外部模块读取已缓存的歌词。
   Future<String> readCachedLyrics(String hash) async {
     if (hash.isEmpty) return '';
     final prefix = p.join(_lyricsDirectory.path, _fileKey(hash));
@@ -290,11 +322,14 @@ class MediaCacheService {
     }
   }
 
-  Future<void> _writeMetadata(File target, int length) async {
+  Future<void> _writeMetadata(File target, int length, {String? md5}) async {
     final temporary = File(
       '${target.path}.${DateTime.now().microsecondsSinceEpoch}.part',
     );
-    await temporary.writeAsString(jsonEncode({'length': length}), flush: true);
+    await temporary.writeAsString(jsonEncode({
+      'length': length,
+      if (md5 != null) 'md5': md5,
+    }), flush: true);
     await temporary.rename(target.path);
   }
 
@@ -352,6 +387,46 @@ class MediaCacheService {
     } catch (_) {
       return false;
     }
+  }
+
+  /// 从 CDN URL 路径提取实际文件的内容 hash（酷狗 hash 即文件内容的 MD5），
+  /// 如 .../v3/cba17c71b030ca27670bac7a284bf4dc/yp/full/... → cba17c71...
+  /// URL 结构不含该段时返回 null（跳过内容校验）。
+  static String? _expectedContentMd5(String url) {
+    return RegExp(r'/v3/([0-9a-fA-F]{32})/').firstMatch(url)?.group(1);
+  }
+
+  /// 流式计算文件 MD5，失败返回 null（此时跳过内容校验）。
+  /// 在独立 isolate 中运行：28MB FLAC 的哈希计算约需上百毫秒 CPU，
+  /// 直接在 UI isolate 跑会导致播放/切歌时明显卡顿。
+  static Future<String?> _fileMd5(File file) async {
+    try {
+      final path = file.path;
+      return await Isolate.run(() async {
+        try {
+          final digest = await crypto.md5.bind(File(path).openRead()).first;
+          return digest.toString();
+        } catch (_) {
+          return null;
+        }
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 读取 .meta 中记录的 md5（旧格式 meta 无此字段时返回 null）。
+  static Future<String?> _readMetaMd5(File metadata) async {
+    try {
+      final decoded = jsonDecode(await metadata.readAsString());
+      if (decoded is Map) {
+        final md5 = decoded['md5'];
+        if (md5 is String && md5.isNotEmpty) return md5;
+      }
+    } on Object {
+      // meta 读取失败：交由调用方现算文件 MD5。
+    }
+    return null;
   }
 
   static Future<void> _downloadAudio(String url, String path) async {
@@ -431,7 +506,7 @@ class MediaCacheService {
     final found = <MapEntry<File, int>>[];
     var keepRank = 0;
     var freed = 0;
-    for (final e in _audioDirectory.listSync()) {
+    await for (final e in _audioDirectory.list()) {
       if (e is! File) continue;
       final name = p.basename(e.path);
       if (name.endsWith('.meta')) continue;
@@ -458,7 +533,7 @@ class MediaCacheService {
     if (!await _audioDirectory.exists()) return 0;
     final keys = <String>{};
     final pattern = RegExp(r'^(.+)_(128k|320k|flac)\.(mp3|flac)$');
-    for (final e in _audioDirectory.listSync()) {
+    await for (final e in _audioDirectory.list()) {
       final m = pattern.firstMatch(p.basename(e.path));
       if (m != null) keys.add(m.group(1)!);
     }

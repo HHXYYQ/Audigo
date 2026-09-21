@@ -178,7 +178,7 @@ packages:
     source: hosted
     version: "1.0.8"
   dbus:
-    dependency: "direct main"
+    dependency: "direct overridden"
     description:
       name: dbus
       sha256: a48d5da28e89bd02196e80d81ed8d7954923d00a0f4a68cc20b575038f023383
@@ -188,10 +188,9 @@ packages:
   desktop_lyrics:
     dependency: "direct main"
     description:
-      name: desktop_lyrics
-      sha256: d039e659fde59b223b4ebd1b51eac04e61fae9944c8326783406b328ff587c2f
-      url: "https://pub.flutter-io.cn"
-    source: hosted
+      path: "third_party/desktop_lyrics"
+      relative: true
+    source: path
     version: "0.0.8"
   dio:
     dependency: "direct main"
@@ -289,7 +288,7 @@ packages:
     source: sdk
     version: "0.0.0"
   hotkey_manager:
-    dependency: "direct main"
+    dependency: "direct overridden"
     description:
       name: hotkey_manager
       sha256: "06f0655b76c8dd322fb7101dc615afbdbf39c3d3414df9e059c33892104479cd"
@@ -387,10 +386,9 @@ packages:
   just_audio_media_kit:
     dependency: "direct main"
     description:
-      name: just_audio_media_kit
-      sha256: f3cf04c3a50339709e87e90b4e841eef4364ab4be2bdbac0c54cc48679f84d23
-      url: "https://pub.flutter-io.cn"
-    source: hosted
+      path: "third_party/just_audio_media_kit"
+      relative: true
+    source: path
     version: "2.1.0"
   just_audio_platform_interface:
     dependency: transitive

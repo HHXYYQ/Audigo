@@ -497,25 +497,36 @@ class _LocalMusicScreenState extends State<LocalMusicScreen> {
               itemBuilder: (context, idx) {
                 final song = _localSongs[idx];
                 return ListTile(
-                  leading: Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: AppTheme.surfaceWarm,
-                      borderRadius: BorderRadius.circular(6),
+                  // 封面点击播放（与右侧播放按钮一致）
+                  leading: InkWell(
+                    onTap: () =>
+                        context.read<AudioPlayerManager>().playSong(song),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: AppTheme.surfaceWarm,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: song.coverUrl?.isNotEmpty == true
+                          ? Image.file(File(song.coverUrl!), fit: BoxFit.cover)
+                          : Icon(
+                              Icons.music_note,
+                              color: AppTheme.textSecondary,
+                            ),
                     ),
-                    child: song.coverUrl?.isNotEmpty == true
-                        ? Image.file(File(song.coverUrl!), fit: BoxFit.cover)
-                        : Icon(
-                            Icons.music_note,
-                            color: AppTheme.textSecondary,
-                          ),
                   ),
-                  title: Text(
-                    song.songName,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
+                  // 歌名点击播放
+                  title: InkWell(
+                    onTap: () =>
+                        context.read<AudioPlayerManager>().playSong(song),
+                    child: Text(
+                      song.songName,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                   subtitle: Text(

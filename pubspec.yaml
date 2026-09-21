@@ -47,8 +47,17 @@ dependencies:
   audio_metadata_reader: 1.7.1
   crypto: ^3.0.7
   tray_manager: ^0.5.3
-  # 桌面悬浮歌词（原生置顶窗口 + 逐字卡拉OK进度，pub.dev: desktop_lyrics）
+  # 桌面悬浮歌词（原生置顶窗口 + 逐字卡拉OK进度）
+  # 本地 vendor 版：在 pub 0.0.8 基础上补丁了窗口位置持久化（拖动记忆），
+  # 详见 third_party/desktop_lyrics/windows/desktop_lyrics_overlay.cpp
   desktop_lyrics: ^0.0.8
+
+dependency_overrides:
+  desktop_lyrics:
+    path: third_party/desktop_lyrics
+  # 本地 vendor 版：关闭 mpv cache-on-disk，修复播放时的 I/O 争抢爆音
+  just_audio_media_kit:
+    path: third_party/just_audio_media_kit
   hotkey_manager: ^0.2.3
   dbus: ^0.7.15
 

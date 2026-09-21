@@ -1,4 +1,4 @@
-﻿import 'package:flutter/material.dart';
+import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../models/play_history.dart';
@@ -158,38 +158,49 @@ class _HistoryScreenState extends State<HistoryScreen> {
                 return ListTile(
                   contentPadding:
                       const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                  leading: ClipRRect(
+                  // 封面点击播放（与右侧播放按钮一致）
+                  leading: InkWell(
+                    onTap: () =>
+                        context.read<AudioPlayerManager>().playSong(song),
                     borderRadius: BorderRadius.circular(6),
-                    child: (song.coverUrl != null && song.coverUrl!.isNotEmpty)
-                        ? CachedNetworkImage(
-                            imageUrl: song.coverUrl!,
-                            width: 44, memCacheWidth: 88,
-                            height: 44,
-                            fit: BoxFit.cover,
-                            errorWidget: (_, __, ___) => Container(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: (song.coverUrl != null && song.coverUrl!.isNotEmpty)
+                          ? CachedNetworkImage(
+                              imageUrl: song.coverUrl!,
+                              width: 44, memCacheWidth: 88,
+                              height: 44,
+                              fit: BoxFit.cover,
+                              errorWidget: (_, __, ___) => Container(
+                                width: 44,
+                                height: 44,
+                                color: AppTheme.surfaceWarm,
+                                child: Icon(Icons.music_note,
+                                    color: AppTheme.textSecondary),
+                              ),
+                            )
+                          : Container(
                               width: 44,
                               height: 44,
                               color: AppTheme.surfaceWarm,
                               child: Icon(Icons.music_note,
                                   color: AppTheme.textSecondary),
                             ),
-                          )
-                        : Container(
-                            width: 44,
-                            height: 44,
-                            color: AppTheme.surfaceWarm,
-                            child: Icon(Icons.music_note,
-                                color: AppTheme.textSecondary),
-                          ),
+                    ),
                   ),
-                  title: Text(
-                    song.songName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: AppTheme.textPrimary),
+                  // 歌名点击播放
+                  title: InkWell(
+                    onTap: () =>
+                        context.read<AudioPlayerManager>().playSong(song),
+                    child: Text(
+                      song.songName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: AppTheme.textPrimary),
+                    ),
                   ),
                   subtitle: Text(
                     '${song.authorName} · ${record.playCount} 次 · ${_formatPlayTime(record.playTime)}',

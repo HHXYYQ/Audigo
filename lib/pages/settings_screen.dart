@@ -9,7 +9,6 @@ import '../services/audio_player_manager.dart';
 import '../services/desktop_lifecycle_manager.dart';
 import '../services/desktop_lyrics_manager.dart';
 import '../services/media_cache_service.dart';
-import '../services/webdav_service.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/app_toast.dart';
@@ -57,15 +56,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _deduping = false;
   bool _startMinimized = false;
 
-  // 云盘同步（WebDAV）
-  bool _webdavEnabled = false;
-  bool _webdavAutoUpload = true;
-  bool _webdavTesting = false;
-  final TextEditingController _webdavUrlController = TextEditingController();
-  final TextEditingController _webdavUserController = TextEditingController();
-  final TextEditingController _webdavPassController = TextEditingController();
-  final TextEditingController _webdavDirController = TextEditingController();
-
   // 数值输入控件（默认音量 / 歌词文字大小）
   final TextEditingController _volumeController = TextEditingController();
   final FocusNode _volumeFocus = FocusNode();
@@ -92,10 +82,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _volumeFocus.dispose();
     _lyricsFontSizeController.dispose();
     _lyricsFontSizeFocus.dispose();
-    _webdavUrlController.dispose();
-    _webdavUserController.dispose();
-    _webdavPassController.dispose();
-    _webdavDirController.dispose();
     super.dispose();
   }
 
@@ -121,51 +107,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _saveHistory = prefs.getBool('save_history') ?? true;
       _analytics = prefs.getBool('analytics_enabled') ?? true;
       _startMinimized = prefs.getBool('start_minimized') ?? false;
-      _webdavEnabled = prefs.getBool('webdav_enabled') ?? false;
-      _webdavAutoUpload = prefs.getBool('webdav_auto_upload') ?? true;
     });
     // 同步数值输入框文本
     _volumeController.text = '${(_volume * 100).round()}';
     _lyricsFontSizeController.text = '$_lyricsFontSize';
-    _webdavUrlController.text = prefs.getString('webdav_url') ?? '';
-    _webdavUserController.text = prefs.getString('webdav_user') ?? '';
-    _webdavPassController.text = prefs.getString('webdav_password') ?? '';
-    _webdavDirController.text = prefs.getString('webdav_dir') ?? '/';
-  }
-
-  /// 保存云盘配置并让 WebDavService 重读。
-  Future<void> _commitWebdavFields() async {
-    await _saveString('webdav_url', _webdavUrlController.text.trim());
-    await _saveString('webdav_user', _webdavUserController.text.trim());
-    await _saveString('webdav_password', _webdavPassController.text);
-    var dir = _webdavDirController.text.trim();
-    if (dir.isEmpty) dir = '/';
-    if (!dir.startsWith('/')) dir = '/$dir';
-    await _saveString('webdav_dir', dir);
-    await WebDavService.instance.reload();
-  }
-
-  Future<void> _testWebdavConnection() async {
-    if (_webdavTesting) return;
-    setState(() => _webdavTesting = true);
-    try {
-      // 先保存当前输入，确保测试的是最新配置。
-      await _commitWebdavFields();
-      await _saveBool('webdav_enabled', true);
-      if (mounted) setState(() => _webdavEnabled = true);
-      final error = await WebDavService.instance.testConnection();
-      if (!mounted) return;
-      _showMessage(error ?? '云盘连接成功');
-      if (error != null) {
-        // 测试失败时回退启用状态，避免半配置状态发起同步。
-        await _saveBool('webdav_enabled', false);
-        if (mounted) {
-          setState(() => _webdavEnabled = false);
-        }
-      }
-    } finally {
-      if (mounted) setState(() => _webdavTesting = false);
-    }
   }
 
   Future<void> _saveString(String key, String value) async {
@@ -588,60 +533,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   
 
-  /// 云盘同步配置行：左侧标签 + 右侧输入框（失焦或回车提交）。
-  Widget _webdavFieldRow(
-    String label,
-    TextEditingController controller, {
-    bool obscure = false,
-    String? hint,
-  }) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 80,
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-                color: AppTheme.textPrimary,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: TextField(
-              controller: controller,
-              obscureText: obscure,
-              style: const TextStyle(fontSize: 13),
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: hint,
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: AppTheme.borderWarm),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: AppTheme.accentOrange),
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(color: AppTheme.borderWarm),
-                ),
-              ),
-              onSubmitted: (_) => _commitWebdavFields(),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _sectionPlain(String title, List<Widget> children,
       {String? description}) {
     return _section(title, children, description: description);
@@ -951,69 +842,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                 ], description: '下载时的歌词与存储位置'),
-                _section('云盘同步', [
-                  _settingTile(
-                    icon: Icons.cloud_outlined,
-                    title: '启用云盘同步',
-                    subtitle: '播放的歌曲与歌词自动备份到云盘，接口失败时从云盘兜底播放',
-                    control: Switch(
-                      value: _webdavEnabled,
-                      onChanged: (value) async {
-                        if (value && (_webdavUrlController.text.trim().isEmpty ||
-                            _webdavUserController.text.trim().isEmpty ||
-                            _webdavPassController.text.isEmpty)) {
-                          _showMessage('请先填写服务器地址、账号与应用密码');
-                          return;
-                        }
-                        await _commitWebdavFields();
-                        await _saveBool('webdav_enabled', value);
-                        if (mounted) setState(() => _webdavEnabled = value);
-                      },
-                    ),
-                  ),
-                  _webdavFieldRow('服务器地址', _webdavUrlController,
-                      hint: 'https://webdav.123pan.cn/webdav'),
-                  _webdavFieldRow('账号', _webdavUserController,
-                      hint: '手机号或邮箱'),
-                  _webdavFieldRow('应用密码', _webdavPassController,
-                      obscure: true, hint: '云盘后台生成的应用密码'),
-                  _webdavFieldRow('远端目录', _webdavDirController,
-                      hint: '/ （即云盘授权目录）'),
-                  _settingTile(
-                    icon: Icons.cloud_upload_outlined,
-                    title: '自动上传',
-                    subtitle: '播放成功后自动把歌曲与歌词备份到云盘（已存在则跳过）',
-                    control: Switch(
-                      value: _webdavAutoUpload,
-                      onChanged: (value) async {
-                        await _saveBool('webdav_auto_upload', value);
-                        if (mounted) {
-                          setState(() => _webdavAutoUpload = value);
-                        }
-                      },
-                    ),
-                  ),
-                  _settingTile(
-                    icon: Icons.wifi_find_outlined,
-                    title: '测试连接',
-                    subtitle: '保存并验证当前云盘配置',
-                    control: OutlinedButton(
-                      onPressed:
-                          _webdavTesting ? null : _testWebdavConnection,
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                        visualDensity: VisualDensity.compact,
-                      ),
-                      child: _webdavTesting
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Text('测试连接'),
-                    ),
-                  ),
-                ], description: 'WebDAV 云盘（123 云盘等）：歌曲与歌词的备份与兜底播放'),
                 _section('应用行为', [
                   _settingTile(
                     icon: Icons.power_settings_new_rounded,

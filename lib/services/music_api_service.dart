@@ -1285,10 +1285,10 @@ class MusicApiService {
         page: page, pageSize: pageSize);
   }
 
-  // 8. 获取歌单歌曲
+  // 8. 获取歌单歌曲（id 为 global_collection_id，如 collection_3_xxx；服务端 /playlist/track/all 消费 gid 并返回 data.songs）
   static Future<List<Song>> getPlaylistSongs(String playlistId,
       {int page = 1, int pageSize = 50}) async {
-    return _getCollectionSongs('/playlist/songs', playlistId,
+    return _getCollectionSongs('/playlist/track/all', playlistId,
         page: page, pageSize: pageSize);
   }
 
@@ -1322,7 +1322,7 @@ class MusicApiService {
   // 账号歌单与普通公开歌单使用不同的接口和 ID 体系。
   static Future<List<UserPlaylist>> getUserPlaylists() async {
     try {
-      final cookie = await _getCookie();
+      final cookie = await _getContentCookie();
       if (cookie.isEmpty) return [];
       final response =
           await _dio.get('$baseApi/user/playlist', queryParameters: {
@@ -1348,7 +1348,7 @@ class MusicApiService {
   ) async {
     if (globalCollectionId.trim().isEmpty) return [];
     try {
-      final cookie = await _getCookie();
+      final cookie = await _getContentCookie();
       if (cookie.isEmpty) return [];
       final response = await _dio.get(
         '$baseApi/playlist/track/all',
@@ -1533,9 +1533,10 @@ class MusicApiService {
     return PlayHistoryData(records: const [], totalCount: 0, updateTime: now);
   }
 
-  // 11. 收藏歌曲。登录后优先同步账号“我喜欢的”歌单，未登录时使用本地收藏。
+  // 11. 收藏歌曲。本地登录优先同步账号“我喜欢的”歌单；
+  // 未登录或云端恢复模式下使用本地收藏。
   static Future<bool> addFavorite(Song song) async {
-    final cookie = await _getCookie();
+    final cookie = await _getContentCookie();
     if (cookie.isNotEmpty) {
       try {
         final response = await _dio.get(
@@ -1556,7 +1557,7 @@ class MusicApiService {
   }
 
   static Future<bool> removeFavorite(String hash) async {
-    final cookie = await _getCookie();
+    final cookie = await _getContentCookie();
     if (cookie.isNotEmpty) {
       try {
         final response = await _dio.get(
@@ -1577,7 +1578,7 @@ class MusicApiService {
   }
 
   static Future<List<Song>> getFavorites() async {
-    final cookie = await _getCookie();
+    final cookie = await _getContentCookie();
     if (cookie.isNotEmpty) {
       final playlists = await getUserPlaylists();
       final favorite = playlists.where((playlist) => playlist.listId == 2);
@@ -2038,9 +2039,13 @@ class MusicApiService {
         await prefs.setString('user_token', token.toString());
         await prefs.setInt('user_id', int.tryParse(userid.toString()) ?? 0);
         await prefs.setString('login_method', 'phone');
+        await prefs.setString('login_source', 'local');
+        _cloudRestoredSession = false;
         invalidateCookieCache();
         // 合并服务端下发的整套设备 Cookie，后续请求回传完整 Cookie。
         await _mergeDeviceCookies(response);
+        // 凭证备份到自部署服务端（换设备可自动恢复）
+        unawaited(backupCredentialsToCloud());
         return {'success': true, 'data': response.data['data']};
       }
       return {'success': false, 'message': response.data?['message'] ?? '登录失败'};
@@ -2124,12 +2129,16 @@ class MusicApiService {
             await prefs.setString('user_token', token);
             await prefs.setInt('user_id', userid);
             await prefs.setString('login_method', 'qrcode');
+            await prefs.setString('login_source', 'local');
+            _cloudRestoredSession = false;
             invalidateCookieCache();
             _qrLog('扫码登录 Cookie 已保存，长度=${cookie.length}');
             // 吸收服务端签发的设备参数（KUGOU_API_MID/dfid 等），
             // 后续请求由 _getCookie 合并携带完整 Cookie。
             await _mergeDeviceCookies(response);
             _qrLog('扫码登录完成，设备参数已吸收');
+            // 凭证备份到自部署服务端（换设备可自动恢复）
+            unawaited(backupCredentialsToCloud());
           } else {
             _qrLog('扫码成功但缺少 token 或 userid，未保存登录状态');
           }
@@ -2173,6 +2182,14 @@ class MusicApiService {
   }
 
   static Future<Map<String, dynamic>> getUserDetail() async {
+    // 本地无凭证时尝试从云端恢复一次（换设备/重装场景），每次冷启动至多一次。
+    // 恢复成功后继续走正常流程；失败则按未登录处理。
+    if (!_restoreAttempted) {
+      _restoreAttempted = true;
+      if (!await isLoggedIn()) {
+        await _restoreCredentialsFromCloud();
+      }
+    }
     try {
       final cookie = await _getCookie();
       if (cookie.isEmpty) return {'success': false, 'message': '未登录'};
@@ -2232,9 +2249,16 @@ class MusicApiService {
 
   static Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
+    // 先读 userid 删除云端备份（异步），再清除本地凭证
+    final userid = prefs.getInt('user_id') ?? 0;
+    if (userid != 0) {
+      unawaited(_deleteCloudCredentials(userid));
+    }
     await prefs.remove('user_cookie');
     await prefs.remove('user_token');
     await prefs.remove('user_id');
+    await prefs.remove('login_source');
+    _cloudRestoredSession = false;
     invalidateCookieCache();
   }
 
@@ -2245,6 +2269,142 @@ class MusicApiService {
     if (token.isNotEmpty) return true;
     final cookie = prefs.getString('user_cookie') ?? '';
     return cookie.contains('token=');
+  }
+
+  // ==================== 登录凭证云端备份/恢复 ====================
+  //
+  // 凭证保存在自部署的 KuGouMusicApi 服务端（data/user_credentials/<userid>.json），
+  // 换设备/重装后本地无凭证时自动拉回，登录态跟随服务器。
+  // 备份/恢复/删除均为尽力而为：失败静默，不影响本地登录流程。
+
+  /// 每次冷启动至多尝试一次云端恢复（服务器不可达时不反复拖慢启动）。
+  static bool _restoreAttempted = false;
+
+  /// 当前登录态是否来自云端恢复（本机从未手动登录，仅借用云端凭证播放）。
+  /// 云端恢复模式下内容功能（我喜欢的/收藏的歌单）只使用本地数据，
+  /// 播放/下载仍使用恢复的完整凭证（享受账号音质权益）。
+  static bool _cloudRestoredSession = false;
+  static bool get isCloudRestoredSession => _cloudRestoredSession;
+
+  /// 启动时把持久化的 login_source 同步到内存标记（main 初始化调用一次）。
+  static Future<void> loadLoginSource() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _cloudRestoredSession =
+          prefs.getString('login_source') == 'cloud_restore';
+    } catch (_) {}
+  }
+
+  /// 内容功能使用的 cookie：云端恢复模式下视为未登录，
+  /// 我喜欢的/收藏歌单等走本地数据；播放/下载仍用完整凭证。
+  static Future<String> _getContentCookie() async {
+    if (_cloudRestoredSession) return '';
+    return _getCookie();
+  }
+
+  /// 登录成功后把凭证备份到服务端（异步尽力而为，失败不影响登录）。
+  static Future<void> backupCredentialsToCloud() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final userid = prefs.getInt('user_id') ?? 0;
+      final userCookie = prefs.getString('user_cookie') ?? '';
+      final token = prefs.getString('user_token') ?? '';
+      final method = prefs.getString('login_method') ?? '';
+      if (userid == 0 || token.isEmpty || userCookie.isEmpty) return;
+      // POST body 携带凭证，避免出现在服务端访问日志的 URL 里
+      await _dio.post(
+        '$baseApi/user/credential/backup',
+        queryParameters: {
+          'timestamp': DateTime.now().millisecondsSinceEpoch,
+        },
+        data: {
+          'userid': userid,
+          'user_cookie': userCookie,
+          'user_token': token,
+          'login_method': method,
+          if (apiToken.isNotEmpty) 'audigo_token': apiToken,
+        },
+      );
+      print('[凭证备份] 已上传 userid=$userid');
+    } catch (e) {
+      print('[凭证备份] 备份失败(忽略): $e');
+    }
+  }
+
+  /// 从服务端恢复凭证并验证。仅在本地无凭证时由 getUserDetail 触发。
+  /// 恢复后立即请求 /user/detail 验证；token 与新设备绑定失效时回滚。
+  static Future<bool> _restoreCredentialsFromCloud() async {
+    try {
+      final response = await _dio.get(
+        '$baseApi/user/credential/restore',
+        queryParameters: {
+          if (apiToken.isNotEmpty) 'audigo_token': apiToken,
+          'timestamp': DateTime.now().millisecondsSinceEpoch,
+        },
+        options: Options(receiveTimeout: const Duration(seconds: 8)),
+      );
+      final data = response.data;
+      if (data is! Map || data['status'] != 1 || data['data'] is! Map) {
+        return false;
+      }
+      final cred = Map<String, dynamic>.from(data['data'] as Map);
+      final token = '${cred['user_token'] ?? ''}'.trim();
+      final userCookie = '${cred['user_cookie'] ?? ''}'.trim();
+      final userid = int.tryParse('${cred['userid'] ?? 0}') ?? 0;
+      final method = '${cred['login_method'] ?? ''}'.trim();
+      if (token.isEmpty || userCookie.isEmpty || userid == 0) return false;
+
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('user_cookie', userCookie);
+      await prefs.setString('user_token', token);
+      await prefs.setInt('user_id', userid);
+      if (method.isNotEmpty) {
+        await prefs.setString('login_method', method);
+      }
+      invalidateCookieCache();
+
+      // 用恢复的凭证验证登录态（full cookie 会与本地设备参数合并）
+      final cookie = await _getCookie();
+      final verify = await _dio.get(
+        '$baseApi/user/detail',
+        queryParameters: {
+          'cookie': cookie,
+          'timestamp': DateTime.now().millisecondsSinceEpoch,
+        },
+        options: Options(receiveTimeout: const Duration(seconds: 10)),
+      );
+      if (verify.data is Map && verify.data['status'] == 1) {
+        _cloudRestoredSession = true;
+        await prefs.setString('login_source', 'cloud_restore');
+        print('[凭证恢复] 恢复成功 userid=$userid（云端恢复模式：内容功能仅用本地数据）');
+        return true;
+      }
+      await prefs.remove('user_cookie');
+      await prefs.remove('user_token');
+      await prefs.remove('user_id');
+      await prefs.remove('login_source');
+      _cloudRestoredSession = false;
+      invalidateCookieCache();
+      print('[凭证恢复] 恢复的凭证验证失败，已回滚');
+      return false;
+    } catch (e) {
+      print('[凭证恢复] 恢复失败(忽略): $e');
+      return false;
+    }
+  }
+
+  /// 退出登录时删除服务端备份（异步尽力而为）。
+  static Future<void> _deleteCloudCredentials(int userid) async {
+    try {
+      await _dio.get('$baseApi/user/credential/delete', queryParameters: {
+        'userid': userid,
+        if (apiToken.isNotEmpty) 'audigo_token': apiToken,
+        'timestamp': DateTime.now().millisecondsSinceEpoch,
+      });
+      print('[凭证备份] 已删除服务端备份 userid=$userid');
+    } catch (e) {
+      print('[凭证备份] 删除服务端备份失败(忽略): $e');
+    }
   }
 
   static List<LyricLine> parseLyrics(String content) {

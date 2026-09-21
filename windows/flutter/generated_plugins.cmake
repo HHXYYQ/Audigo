@@ -5,7 +5,6 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   connectivity_plus
   desktop_lyrics
-  hotkey_manager_windows
   media_kit_libs_windows_audio
   screen_retriever
   tray_manager

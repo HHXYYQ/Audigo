@@ -639,7 +639,9 @@ class _MainScaffoldState extends State<MainScaffold> {
                 _buildNavItem(5, Icons.cloud_download, "下载管理"),
                 _buildDivider(),
                 _buildNavItem(6, Icons.favorite, "我喜欢的"),
-                _buildNavItem(7, Icons.star, "收藏的歌单"),
+                // 云端恢复模式（借用云端凭证播放）不显示账号收藏的歌单
+                if (!MusicApiService.isCloudRestoredSession)
+                  _buildNavItem(7, Icons.star, "收藏的歌单"),
                 _buildDivider(),
                 _buildNavItem(8, Icons.album, "碟片"),
               ],

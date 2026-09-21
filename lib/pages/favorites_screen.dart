@@ -1,4 +1,3 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -7,6 +6,9 @@ import '../services/audio_player_manager.dart';
 import '../services/music_api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/cover_image.dart';
+import '../widgets/song_row.dart';
+import '../widgets/state_views.dart';
 
 /// “我喜欢的”页面：
 /// 大封面 + 类型徽章 + 歌单标题 + 创建者 + 歌曲数 + 简介 + 操作按钮，
@@ -111,13 +113,6 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
     );
   }
 
-  String _formatDuration(int seconds) {
-    if (seconds <= 0) return '--:--';
-    final m = (seconds ~/ 60).toString().padLeft(2, '0');
-    final s = (seconds % 60).toString().padLeft(2, '0');
-    return '$m:$s';
-  }
-
   String? get _safeCoverUrl {
     final url = _coverUrl;
     if (url.isEmpty) return null;
@@ -147,30 +142,13 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        ClipRRect(
+                        CoverImage(
+                          url: _safeCoverUrl ?? '',
+                          icon: Icons.favorite,
+                          width: 140,
+                          height: 140,
+                          iconSize: 64,
                           borderRadius: BorderRadius.circular(12),
-                          child: _safeCoverUrl != null
-                              ? CachedNetworkImage(
-                                  imageUrl: _safeCoverUrl!,
-                                  width: 140, memCacheWidth: 280,
-                                  height: 140,
-                                  fit: BoxFit.cover,
-                                  errorWidget: (_, __, ___) => Container(
-                                    width: 140,
-                                    height: 140,
-                                    color: AppTheme.surfaceWarm,
-                                    child: Icon(Icons.favorite,
-                                        size: 64,
-                                        color: AppTheme.textSecondary),
-                                  ),
-                                )
-                              : Container(
-                                  width: 140,
-                                  height: 140,
-                                  color: AppTheme.surfaceWarm,
-                                  child: Icon(Icons.favorite,
-                                      size: 64, color: AppTheme.textSecondary),
-                                ),
                         ),
                         const SizedBox(width: 24),
                         Expanded(
@@ -378,29 +356,19 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
 
           // 歌曲列表
           if (_isLoading)
-            SliverToBoxAdapter(
+            const SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 60),
-                child: Center(
-                    child: CircularProgressIndicator(
-                        color: AppTheme.accentOrange)),
+                padding: EdgeInsets.symmetric(vertical: 60),
+                child: LoadingView(),
               ),
             )
           else if (_favorites.isEmpty)
-            SliverToBoxAdapter(
-              child: Container(
-                padding: const EdgeInsets.symmetric(vertical: 60),
-                alignment: Alignment.center,
-                child: Column(
-                  children: [
-                    Icon(Icons.favorite_border_rounded,
-                        size: 48, color: AppTheme.textSecondary),
-                    const SizedBox(height: 12),
-                    Text(
-                      '暂无收藏歌曲，快去探索吧',
-                      style: TextStyle(color: AppTheme.textSecondary),
-                    ),
-                  ],
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.symmetric(vertical: 60),
+                child: EmptyView(
+                  message: '暂无收藏歌曲，快去探索吧',
+                  icon: Icons.favorite_border_rounded,
                 ),
               ),
             )
@@ -413,183 +381,31 @@ class _FavoritesScreenState extends State<FavoritesScreen> {
                     Divider(height: 1, color: AppTheme.borderWarm),
                 itemBuilder: (context, idx) {
                   final song = _favorites[idx];
-                  final albumName = song.albumName?.isNotEmpty == true
-                      ? song.albumName!
-                      : '未知专辑';
-                  return Container(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 10),
-                    decoration: BoxDecoration(
-                      color: AppTheme.surfaceWhite,
-                      border: Border(
-                        left: BorderSide(color: AppTheme.borderWarm),
-                        right: BorderSide(color: AppTheme.borderWarm),
-                        bottom: idx == _favorites.length - 1
-                            ? BorderSide(color: AppTheme.borderWarm)
-                            : BorderSide.none,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 24,
-                          child: Text(
-                            '${idx + 1}'.padLeft(2, '0'),
-                            style: TextStyle(
-                                fontSize: 13,
-                                color: AppTheme.textSecondary,
-                                fontWeight: FontWeight.w500),
-                          ),
-                        ),
-                        Expanded(
-                          flex: 5,
-                          child: Row(
-                            children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(6),
-                                child: song.coverUrl?.isNotEmpty == true
-                                    ? CachedNetworkImage(
-                                        imageUrl: song.coverUrl!,
-                                        width: 40, memCacheWidth: 80,
-                                        height: 40,
-                                        fit: BoxFit.cover,
-                                        errorWidget: (_, __, ___) => Container(
-                                          width: 40,
-                                          height: 40,
-                                          color: AppTheme.surfaceWarm,
-                                          child: Icon(Icons.music_note,
-                                              size: 18,
-                                              color: AppTheme.textSecondary),
-                                        ),
-                                      )
-                                    : Container(
-                                        width: 40,
-                                        height: 40,
-                                        color: AppTheme.surfaceWarm,
-                                        child: Icon(Icons.music_note,
-                                            size: 18,
-                                            color: AppTheme.textSecondary),
-                                      ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: InkWell(
-                                  onTap: () => context
-                                      .read<AudioPlayerManager>()
-                                      .playSong(song, newPlaylist: _favorites),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        song.songName,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w600,
-                                          color: AppTheme.textPrimary,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        song.authorName,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                            fontSize: 11,
-                                            color: AppTheme.textSecondary),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        Expanded(
-                          flex: 3,
-                          child: Text(
-                            albumName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                                fontSize: 12, color: AppTheme.textSecondary),
-                          ),
-                        ),
-                        Expanded(
-                          flex: 2,
-                          child: Text(
-                            _formatDuration(song.timeLength),
-                            style: TextStyle(
-                                fontSize: 12, color: AppTheme.textSecondary),
-                          ),
-                        ),
-                        SizedBox(
-                          width: 150,
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              // 播放按钮（与收藏按钮互换位置：播放在前）
-                              IconButton(
-                                tooltip: '播放',
-                                visualDensity: VisualDensity.compact,
-                                icon: Icon(Icons.play_circle_outline_rounded,
-                                    color: AppTheme.accentOrange, size: 22),
-                                onPressed: () => context
-                                    .read<AudioPlayerManager>()
-                                    .playSong(song, newPlaylist: _favorites),
-                              ),
-                              Selector<AudioPlayerManager, bool>(
-                                selector: (_, player) =>
-                                    player.isFavorite(song.hash),
-                                builder: (context, isFav, _) => IconButton(
-                                  tooltip: isFav ? '取消收藏' : '收藏',
-                                  visualDensity: VisualDensity.compact,
-                                  icon: Icon(
-                                    isFav
-                                        ? Icons.favorite
-                                        : Icons.favorite_border,
-                                    color: isFav
-                                        ? AppTheme.accentOrange
-                                        : AppTheme.textSecondary,
-                                    size: 18,
-                                  ),
-                                  onPressed: () => context
-                                      .read<AudioPlayerManager>()
-                                      .toggleFavorite(song.hash, song: song)
-                                      .then((_) {
-                                    if (mounted) {
-                                      setState(() {
-                                        _favorites.removeWhere((item) =>
-                                            item.hash == song.hash);
-                                        _totalCount = _favorites.length;
-                                      });
-                                    }
-                                  }),
-                                ),
-                              ),
-                              // 下载按钮
-                              IconButton(
-                                tooltip: '下载',
-                                visualDensity: VisualDensity.compact,
-                                icon: _downloadingHashes.contains(song.hash)
-                                    ? SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: AppTheme.accentOrange),
-                                      )
-                                    : Icon(Icons.download_rounded,
-                                        color: AppTheme.textSecondary,
-                                        size: 20),
-                                onPressed: () => _downloadSong(song),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
+                  return Selector<AudioPlayerManager, bool>(
+                    selector: (_, player) => player.isFavorite(song.hash),
+                    builder: (context, isFav, _) => SongRow(
+                      song: song,
+                      variant: SongRowVariant.table,
+                      number: idx + 1,
+                      isLast: idx == _favorites.length - 1,
+                      isFavorite: isFav,
+                      isDownloading: _downloadingHashes.contains(song.hash),
+                      onPlay: () => context
+                          .read<AudioPlayerManager>()
+                          .playSong(song, newPlaylist: _favorites),
+                      onToggleFavorite: () => context
+                          .read<AudioPlayerManager>()
+                          .toggleFavorite(song.hash, song: song)
+                          .then((_) {
+                        if (mounted) {
+                          setState(() {
+                            _favorites.removeWhere(
+                                (item) => item.hash == song.hash);
+                            _totalCount = _favorites.length;
+                          });
+                        }
+                      }),
+                      onDownload: () => _downloadSong(song),
                     ),
                   );
                 },

@@ -9,7 +9,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/song.dart';
 import '../services/media_cache_service.dart';
 import '../services/music_api_service.dart';
-import '../services/webdav_service.dart';
 import '../widgets/app_toast.dart';
 
 enum PlayMode { sequence, loop, random }
@@ -246,6 +245,11 @@ class AudioPlayerManager extends ChangeNotifier {
   }
 
   Future<String> _effectiveStreamingQuality() async {
+    // 已知高音质源损坏的歌曲直接用 128k，不再反复尝试。
+    final song = currentSong;
+    if (song != null && _brokenQualityHashes.contains(song.hash)) {
+      return '128k';
+    }
     if (!_wifiOnlyHighQuality || _audioQuality == '128k') return _audioQuality;
     final connections = await Connectivity().checkConnectivity();
     return connections.contains(ConnectivityResult.wifi) ||
@@ -261,8 +265,9 @@ class AudioPlayerManager extends ChangeNotifier {
     _player.playerStateStream.listen((state) {
       _isPlaying = state.playing;
       _processingState = state.processingState;
-      if (state.playing && _localSourceActive) {
-        // 本地源开始播放：启动停滞看门狗（Timer 驱动，独立于位置流）。
+      if (state.playing) {
+        // 播放开始：启动停滞看门狗（本地源与流式源都启用——流式解码
+        // 卡死同样不会发 completed 事件，没有看门狗就会永远停住）。
         _startStallWatchdog();
       }
       // 注意：playing 变 false 不能停看门狗——解码损坏时后端会把
@@ -358,7 +363,7 @@ class AudioPlayerManager extends ChangeNotifier {
     });
   }
 
-  /// 将播放地址响应携带的歌词写入本地缓存，并同步到云盘。
+  /// 将播放地址响应携带的歌词写入本地缓存。
   /// 缓存层已有该 hash 的歌词或内容为空时自动跳过。
   Future<void> _persistLyricsToCache(Song song, String content) async {
     if (content.trim().isEmpty) return;
@@ -368,7 +373,6 @@ class AudioPlayerManager extends ChangeNotifier {
     } catch (_) {
       // 歌词缓存失败不影响播放。
     }
-    unawaited(WebDavService.instance.syncLyricsIfNeeded(song, content: content));
   }
 
   /// 独立接口获取歌词；上游不稳（如 502）导致为空时延时重试一次。
@@ -389,8 +393,6 @@ class AudioPlayerManager extends ChangeNotifier {
     }
     _currentLyrics = lyrics;
     notifyListeners();
-    // 接口取到的歌词已由缓存层落盘，这里触发云盘备份。
-    unawaited(WebDavService.instance.syncLyricsIfNeeded(song));
   }
 
   Future<List<LyricLine>> _tryGetLyrics(Song song) async {
@@ -401,30 +403,6 @@ class AudioPlayerManager extends ChangeNotifier {
       if (lyrics.isNotEmpty) return lyrics;
     } catch (e) {
       print('播放调试: 歌词兜底异常: $e');
-    }
-    // 联网取不到（限流/无版权/未登录）时，从云盘兜底取歌词。
-    try {
-      final raw = await WebDavService.instance.fetchLyrics(
-        songName: song.songName,
-        artist: song.authorName,
-      );
-      if (raw.isNotEmpty) {
-        print('播放调试: 云盘歌词兜底命中 ${raw.length} 字符');
-        // 命中后写入本地缓存，之后离线也能直接用。
-        if (song.hash.isNotEmpty) {
-          try {
-            final cache = await MediaCacheService.instance;
-            final cached =
-                await cache.getLyrics(hash: song.hash, loader: () async => raw);
-            return MusicApiService.parseLyrics(cached.content);
-          } catch (_) {
-            // 缓存失败则直接解析原文。
-          }
-        }
-        return MusicApiService.parseLyrics(raw);
-      }
-    } catch (_) {
-      // 云盘不可用不影响播放。
     }
     return const [];
   }
@@ -534,6 +512,11 @@ class AudioPlayerManager extends ChangeNotifier {
   /// 看门狗不能用 playing 区分"用户暂停"与"解码卡死"，只能靠此标记。
   bool _userPaused = false;
 
+  /// 解码停滞歌曲记录：CDN 高音质源文件本身损坏（MD5 正确但解码失败）
+  /// 时强制降级 128k 重试，避免每次播放都在同一首歌上反复失败。
+  /// 仅会话内存，重启后自动重新尝试高音质。
+  final Set<String> _brokenQualityHashes = {};
+
   /// 位置到达总时长时视为歌曲结束（兜底 completed 事件丢失的后端）。
   void _maybeTrackEnded(Duration position) {
     if (_trackEndHandling) return;
@@ -576,9 +559,16 @@ class AudioPlayerManager extends ChangeNotifier {
       final now = DateTime.now();
       // 用 _userPaused 而非 _isPlaying 判断：解码损坏时后端可能把
       // playing 置回 false，若依赖 playing 检查看门狗将永远不触发。
-      if (_userPaused || !_localSourceActive || _trackEndHandling) return;
-      if (now.difference(_lastPositionAdvanceAt) <
-          const Duration(seconds: 8)) {
+      if (_userPaused || _trackEndHandling) return;
+      // 本地源：位置冻结 8 秒即判损坏。流式源：缓冲已越过冻结位置
+      // 却不出声 → 解码问题（8 秒）；缓冲无数据 → 可能只是网络慢，
+      // 放宽到 25 秒再判死，避免误杀慢网缓冲。
+      final limit = _localSourceActive
+          ? const Duration(seconds: 8)
+          : (_bufferedPosition > _lastStallCheckPosition
+              ? const Duration(seconds: 8)
+              : const Duration(seconds: 25));
+      if (now.difference(_lastPositionAdvanceAt) < limit) {
         return;
       }
       final hasNext = _autoPlayNext &&
@@ -587,7 +577,29 @@ class AudioPlayerManager extends ChangeNotifier {
               _currentIndex < _playlist.length - 1);
       final song = currentSong;
       print(
-          '播放调试: 本地源播放停滞（疑似缓存损坏），${hasNext ? '跳到下一首' : '停止播放'}');
+          '播放调试: ${_localSourceActive ? '本地源' : '流式源'}播放停滞，${hasNext ? '处理中' : '无下一首'}');
+      // 换低音质重试：非 128k 音质遇到解码停滞，多半是 CDN 高音质源文件
+      // 本身损坏（MD5 校验通过但内容坏），强制 128k 重放当前歌；
+      // 128k 仍停滞（已记录过）才走跳歌/停止逻辑。
+      if (song != null &&
+          song.hash.isNotEmpty &&
+          !_brokenQualityHashes.contains(song.hash)) {
+        _brokenQualityHashes.add(song.hash);
+        print('播放调试: 降级 128k 重试 ${song.songName}');
+        unawaited(MediaCacheService.instance.then((cache) async {
+          await cache.invalidateAudio(song.hash);
+          await Future<void>.delayed(const Duration(seconds: 2));
+          await cache.invalidateAudio(song.hash);
+        }));
+        _stallWatchdogTimer?.cancel();
+        _trackEndHandling = true;
+        try {
+          playSong(song).whenComplete(() => _trackEndHandling = false);
+        } catch (_) {
+          _trackEndHandling = false;
+        }
+        return;
+      }
       // 删除损坏缓存，下次播放重新下载。MPV 占用中可能删除失败，
       // 换源后重试一次。
       if (song != null && song.hash.isNotEmpty) {
@@ -804,8 +816,6 @@ class AudioPlayerManager extends ChangeNotifier {
           unawaited(MusicApiService.addPlayHistory(song));
           _prepareGaplessNext(requestId);
           _finishPreparing(requestId);
-          // 播放成功后异步备份到云盘（远端已存在则跳过）。
-          unawaited(WebDavService.instance.syncSongIfNeeded(song, cachedAudio));
           return;
         } catch (e) {
           // 快路径失败（如加载超时）不中断播放，回退到在线路径重试。
@@ -853,43 +863,21 @@ class AudioPlayerManager extends ChangeNotifier {
 
     // 3. 优先同步缓存整首歌曲，再播放本地文件。
     //    开启开关可在设置关闭整首缓存而直接流式播放。
-    //    在线接口拿不到 URL（上游故障/无 VIP）时，从云盘兜底取音频。
     File? audioFile;
     if (urls.isEmpty) {
-      print('播放调试: 无法获取播放URL，尝试从云盘获取音频');
-      audioFile = await WebDavService.instance.fetchAudio(song: song);
-      if (requestId != _playRequestId) return;
-      if (audioFile == null) {
-        // 云盘也没有：未登录且本地没有该音频时，前端提示未登录。
-        if (!await MusicApiService.isLoggedIn()) {
-          _showNotice('未登录：本地没有该歌曲，请登录后再播放在线歌曲');
-        }
-        _processingState = ProcessingState.idle;
-        _finishPreparing(requestId);
-        notifyListeners();
-        return;
+      print('播放调试: 无法获取播放URL');
+      // 未登录时本地没有该音频，前端提示未登录。
+      if (!await MusicApiService.isLoggedIn()) {
+        _showNotice('未登录：本地没有该歌曲，请登录后再播放在线歌曲');
       }
-      // 歌词同样走兜底链（接口 → 云盘）。
-      unawaited(_fetchLyricsWithRetry(song, requestId));
+      _processingState = ProcessingState.idle;
+      _finishPreparing(requestId);
+      notifyListeners();
+      return;
     } else if (_cacheBeforePlay) {
-      try {
-        final cache = await MediaCacheService.instance;
-        for (var i = 0; i < urls.length; i++) {
-          try {
-            print('播放调试: 获取本地音频 (${i + 1}/${urls.length})');
-            audioFile = await cache.getAudio(
-              hash: song.hash,
-              quality: playResult.quality,
-              url: urls[i],
-            );
-            break;
-          } catch (e) {
-            print('播放调试: 缓存音频失败(${i + 1}/${urls.length}): $e');
-          }
-        }
-      } catch (e) {
-        print('播放调试: 初始化音频缓存失败: $e');
-      }
+      // 后台预缓存：本次播放直接走下方远程流式（秒级出声），
+      // 整首歌转后台下载校验并写入本地缓存，下次播放命中本地快路径。
+      unawaited(_prefetchAudioCache(song, playResult.quality, urls));
     } else {
       print('播放调试: 设置已关闭整首缓存，直接流式播放');
     }
@@ -941,8 +929,6 @@ class AudioPlayerManager extends ChangeNotifier {
         await MusicApiService.addPlayHistory(song);
         _prepareGaplessNext(requestId);
         _finishPreparing(requestId);
-        // 播放成功后自动把歌曲与歌词备份到云盘（已存在则跳过）。
-        unawaited(WebDavService.instance.syncSongIfNeeded(song, audioFile));
         localOk = true;
       } catch (e) {
         print('播放调试: 本地播放器启动失败: $e');
@@ -989,6 +975,7 @@ class AudioPlayerManager extends ChangeNotifier {
         if (loaded != true) return;
         await _player.play();
         print('播放调试: 远程音频播放已启动');
+        _startStallWatchdog(); // 流式源同样监控停滞，解码卡死时自动恢复。
         await MusicApiService.addPlayHistory(song);
         _prepareGaplessNext(requestId);
         _finishPreparing(requestId);
@@ -1004,6 +991,30 @@ class AudioPlayerManager extends ChangeNotifier {
     _processingState = ProcessingState.idle;
     _finishPreparing(requestId);
     notifyListeners();
+  }
+
+  /// 后台预缓存整首歌：依序尝试各 CDN 副本，首个通过 MD5 校验的即完成。
+  /// 失败静默（下次播放仍可流式），不影响正在进行的流式播放。
+  Future<void> _prefetchAudioCache(
+      Song song, String quality, List<String> urls) async {
+    try {
+      final cache = await MediaCacheService.instance;
+      for (var i = 0; i < urls.length; i++) {
+        try {
+          await cache.getAudio(
+            hash: song.hash,
+            quality: quality,
+            url: urls[i],
+          );
+          print('播放调试: 后台缓存完成 ${song.songName}');
+          return;
+        } catch (e) {
+          print('播放调试: 后台缓存下载失败(${i + 1}/${urls.length}): $e');
+        }
+      }
+    } catch (e) {
+      print('播放调试: 后台缓存初始化失败: $e');
+    }
   }
 
   // 无 BuildContext 时通过全局 Navigator 弹出气泡提示。

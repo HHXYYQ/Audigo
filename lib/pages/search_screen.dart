@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:open_file/open_file.dart';
 import 'package:provider/provider.dart';
@@ -11,6 +10,9 @@ import '../services/music_api_service.dart';
 import '../services/search_history_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_toast.dart';
+import '../widgets/cover_image.dart';
+import '../widgets/song_row.dart';
+import '../widgets/state_views.dart';
 import 'album_detail_screen.dart';
 
 class SearchScreen extends StatefulWidget {
@@ -30,7 +32,8 @@ class SearchScreen extends StatefulWidget {
 class _SearchScreenState extends State<SearchScreen>
     with SingleTickerProviderStateMixin {
   static int _pageSize = 30;
-  static const _tabs = ['歌曲', '歌手', '专辑', '歌单', 'MV'];
+  // Tab 0 为综合页（复用各类型已拉取数据做分区排版），Tab 1-5 对应类型索引 0-4。
+  static const _tabs = ['综合', '歌曲', '歌手', '专辑', '歌单', 'MV'];
 
   final TextEditingController _controller = TextEditingController();
   final Set<String> _downloadingHashes = {};
@@ -422,21 +425,22 @@ class _SearchScreenState extends State<SearchScreen>
       indicatorColor: AppTheme.accentOrange,
       tabs: List.generate(
         _tabs.length,
-        (index) => Tab(text: '${_tabs[index]} ${_totals[index]}'),
+        // 综合页不显示计数；其余 Tab 计数取类型索引（tab-1）。
+        (index) => Tab(
+            text: index == 0
+                ? _tabs[0]
+                : '${_tabs[index]} ${_totals[index - 1]}'),
       ),
     );
   }
 
   Widget _buildBody() {
     if (_activeQuery.isEmpty) return _buildStartView();
-    if (_isSearching) {
-      return Center(
-        child: CircularProgressIndicator(color: AppTheme.accentOrange),
-      );
-    }
+    if (_isSearching) return const LoadingView();
     return TabBarView(
       controller: _tabController,
       children: [
+        _buildMixedView(),
         _buildSongList(),
         _buildContentGrid(_artists, 1, Icons.person_outline_rounded),
         _buildContentGrid(_albums, 2, Icons.album_outlined),
@@ -448,11 +452,7 @@ class _SearchScreenState extends State<SearchScreen>
 
   // 空查询状态：搜索历史（如有）+ 热搜列表
   Widget _buildStartView() {
-    if (_isHotSearchLoading) {
-      return Center(
-        child: CircularProgressIndicator(color: AppTheme.accentOrange),
-      );
-    }
+    if (_isHotSearchLoading) return const LoadingView();
     return ListView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
       children: [
@@ -562,57 +562,197 @@ class _SearchScreenState extends State<SearchScreen>
   }
 
   Widget _buildSongList() {
-    if (_songs.isEmpty) return _buildEmpty();
+    if (_songs.isEmpty) {
+      return const EmptyView(
+          message: '未找到相关结果',
+          icon: Icons.search_off_rounded,
+          spacing: 10);
+    }
     return ListView.separated(
       padding: const EdgeInsets.all(16),
       itemCount: _songs.length + 1,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
       itemBuilder: (context, index) {
-        if (index == _songs.length) return _buildLoadMore(0);
+        if (index == _songs.length) {
+          return LoadMoreButton(
+            hasMore: _songs.length < _totals[0],
+            isLoading: _loadingMore[0],
+            label: '查看更多 (${_songs.length}/${_totals[0]})',
+            onTap: () => _loadMore(0),
+          );
+        }
         final song = _songs[index];
-        return Material(
-          color: Colors.transparent,
-          child: ListTile(
-            tileColor: AppTheme.surfaceWhite,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
-              side: BorderSide(color: AppTheme.borderWarm),
-            ),
-            leading: _cover(song.coverUrl ?? '', Icons.music_note_rounded,
-                width: 44, height: 44),
-            title: Text(song.songName,
-                maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: Text('${song.authorName} · ${song.albumName ?? '未知专辑'}',
-                maxLines: 1, overflow: TextOverflow.ellipsis),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: '下载',
-                  onPressed: () => _downloadSong(song),
-                  icon: _downloadingHashes.contains(song.hash)
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.download_rounded),
-                ),
-                Icon(Icons.play_circle_outline_rounded,
-                    color: AppTheme.accentOrange),
-              ],
-            ),
-            onTap: () => context
-                .read<AudioPlayerManager>()
-                .playSong(song, newPlaylist: _songs),
-          ),
+        return SongRow(
+          song: song,
+          variant: SongRowVariant.tile,
+          isDownloading: _downloadingHashes.contains(song.hash),
+          onDownload: () => _downloadSong(song),
+          onTap: () => context
+              .read<AudioPlayerManager>()
+              .playSong(song, newPlaylist: _songs),
         );
       },
     );
   }
 
+  // ==================== 综合结果页 ====================
+  //
+  // 复用 _doSearch 已并行拉取的 5 类数据，按内容自适应分区：
+  // 只有有结果的区块才渲染，各区块"查看全部"跳转对应 Tab。
+
+  Widget _buildMixedView() {
+    final hasResults = _songs.isNotEmpty ||
+        _artists.isNotEmpty ||
+        _albums.isNotEmpty ||
+        _playlists.isNotEmpty ||
+        _mvs.isNotEmpty;
+    if (!hasResults) {
+      return const EmptyView(
+          message: '未找到相关结果',
+          icon: Icons.search_off_rounded,
+          spacing: 10);
+    }
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (_artists.isNotEmpty) _buildMixedArtistSection(),
+        if (_songs.isNotEmpty) _buildMixedSongSection(),
+        if (_albums.isNotEmpty)
+          _buildMixedCardSection(_albums, 2, Icons.album_outlined, '专辑'),
+        if (_playlists.isNotEmpty)
+          _buildMixedCardSection(
+              _playlists, 3, Icons.queue_music_rounded, '歌单'),
+        if (_mvs.isNotEmpty)
+          _buildMixedCardSection(_mvs, 4, Icons.ondemand_video_outlined, 'MV'),
+      ],
+    );
+  }
+
+  Widget _buildMixedSectionHeader(String title, int total, int tabIndex) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 12),
+      child: Row(
+        children: [
+          Text(title,
+              style: const TextStyle(
+                  fontSize: 16, fontWeight: FontWeight.bold)),
+          const SizedBox(width: 8),
+          Text('$total 个结果',
+              style:
+                  TextStyle(fontSize: 12, color: AppTheme.textSecondary)),
+          const Spacer(),
+          TextButton(
+            onPressed: () => _tabController.animateTo(tabIndex),
+            child: const Text('查看全部'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// 歌手区：横向头像卡片。
+  Widget _buildMixedArtistSection() {
+    final artists = _artists.take(10).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildMixedSectionHeader('歌手', _totals[1], 2),
+        SizedBox(
+          height: 116,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: artists.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 14),
+            itemBuilder: (context, index) {
+              final artist = artists[index];
+              final name = artist['title']?.toString() ?? '';
+              return InkWell(
+                borderRadius: BorderRadius.circular(58),
+                onTap: () => _openContent(artist, 1),
+                child: SizedBox(
+                  width: 84,
+                  child: Column(
+                    children: [
+                      CoverImage(
+                        url: artist['cover']?.toString() ?? '',
+                        icon: Icons.person_outline_rounded,
+                        width: 76,
+                        height: 76,
+                      ),
+                      const SizedBox(height: 6),
+                      Text(name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12)),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 歌曲区：前 10 首歌曲行。
+  Widget _buildMixedSongSection() {
+    final songs = _songs.take(10).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildMixedSectionHeader('歌曲', _totals[0], 1),
+        ...songs.map(
+          (song) => SongRow(
+            song: song,
+            variant: SongRowVariant.tile,
+            isDownloading: _downloadingHashes.contains(song.hash),
+            onDownload: () => _downloadSong(song),
+            onTap: () => context
+                .read<AudioPlayerManager>()
+                .playSong(song, newPlaylist: _songs),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 专辑/歌单/MV 区：横向封面卡片。
+  Widget _buildMixedCardSection(
+      List<Map<String, dynamic>> items, int typeIndex, IconData icon,
+      String title) {
+    final cards = items.take(10).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildMixedSectionHeader(title, _totals[typeIndex], typeIndex + 1),
+        SizedBox(
+          height: 218,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: cards.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 12),
+            itemBuilder: (context, index) {
+              return SizedBox(
+                width: 164,
+                child: _buildContentCard(cards[index], typeIndex, icon),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 8),
+      ],
+    );
+  }
+
   Widget _buildContentGrid(
       List<Map<String, dynamic>> items, int index, IconData placeholder) {
-    if (items.isEmpty) return _buildEmpty();
+    if (items.isEmpty) {
+      return const EmptyView(
+          message: '未找到相关结果',
+          icon: Icons.search_off_rounded,
+          spacing: 10);
+    }
     return LayoutBuilder(builder: (context, constraints) {
       final columns = constraints.maxWidth >= 1000
           ? 5
@@ -631,7 +771,14 @@ class _SearchScreenState extends State<SearchScreen>
         ),
         itemCount: items.length + 1,
         itemBuilder: (context, itemIndex) {
-          if (itemIndex == items.length) return _buildLoadMore(index);
+          if (itemIndex == items.length) {
+            return LoadMoreButton(
+              hasMore: items.length < _totals[index],
+              isLoading: _loadingMore[index],
+              label: '查看更多 (${items.length}/${_totals[index]})',
+              onTap: () => _loadMore(index),
+            );
+          }
           final item = items[itemIndex];
           return _buildContentCard(item, index, placeholder);
         },
@@ -661,7 +808,7 @@ class _SearchScreenState extends State<SearchScreen>
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  _cover(item['cover']?.toString() ?? '', placeholder),
+                  CoverImage(url: item['cover']?.toString() ?? '', icon: placeholder),
                   if (duration > 0)
                     Positioned(
                       right: 6,
@@ -733,56 +880,6 @@ class _SearchScreenState extends State<SearchScreen>
         coverUrl: item['cover']?.toString(),
         artist: item['subtitle']?.toString(),
         type: index == 2 ? 'album' : 'playlist',
-      ),
-    );
-  }
-
-  Widget _cover(String url, IconData placeholder,
-      {double? width, double? height}) {
-    final fallback = Container(
-      width: width,
-      height: height,
-      color: AppTheme.surfaceWarm,
-      alignment: Alignment.center,
-      child: Icon(placeholder, color: AppTheme.textSecondary),
-    );
-    if (url.isEmpty) return fallback;
-    return CachedNetworkImage(
-      imageUrl: url,
-      width: width,
-      height: height,
-      fit: BoxFit.cover,
-      memCacheWidth: width != null ? (width * 2).round() : null,
-      errorWidget: (_, __, ___) => fallback,
-    );
-  }
-
-  Widget _buildLoadMore(int index) {
-    if (_itemCount(index) >= _totals[index]) return const SizedBox.shrink();
-    if (_loadingMore[index]) {
-      return Center(
-        child: CircularProgressIndicator(color: AppTheme.accentOrange),
-      );
-    }
-    return Center(
-      child: TextButton.icon(
-        onPressed: () => _loadMore(index),
-        icon: const Icon(Icons.add_rounded),
-        label: Text('查看更多 (${_itemCount(index)}/${_totals[index]})'),
-      ),
-    );
-  }
-
-  Widget _buildEmpty() {
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.search_off_rounded,
-              size: 48, color: AppTheme.textSecondary),
-          const SizedBox(height: 10),
-          Text('未找到相关结果', style: TextStyle(color: AppTheme.textSecondary)),
-        ],
       ),
     );
   }
