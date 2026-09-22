@@ -79,7 +79,9 @@ class _AuthDialogState extends State<AuthDialog> {
     final prefs = await SharedPreferences.getInstance();
     _prefsCache = prefs;
     final userRes = await MusicApiService.getUserDetail();
-    if (userRes['success'] == true && userRes['data'] != null) {
+    // 云端备用凭证模式下视为未登录：不展示已登录账号卡片，直接显示登录表单。
+    final cloudBackupOnly = MusicApiService.isCloudRestoredSession;
+    if (!cloudBackupOnly && userRes['success'] == true && userRes['data'] != null) {
       final vipRes = await MusicApiService.getVipDetail();
       if (mounted) {
         setState(() {

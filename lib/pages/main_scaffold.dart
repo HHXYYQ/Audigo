@@ -64,14 +64,13 @@ class _MainScaffoldState extends State<MainScaffold> {
   Future<void> _refreshUserStatus() async {
     final userRes = await MusicApiService.getUserDetail();
     if (mounted) {
+      // 云端恢复模式仅借用凭证播放/下载，不展示已登录态（头像/用户信息）。
+      final visiblyLoggedIn = userRes['success'] == true &&
+          userRes['data'] != null &&
+          !MusicApiService.isCloudRestoredSession;
       setState(() {
-        if (userRes['success'] == true && userRes['data'] != null) {
-          _isLoggedIn = true;
-          _userAvatar = userRes['data']['pic'];
-        } else {
-          _isLoggedIn = false;
-          _userAvatar = null;
-        }
+        _isLoggedIn = visiblyLoggedIn;
+        _userAvatar = visiblyLoggedIn ? userRes['data']['pic'] : null;
       });
     }
   }

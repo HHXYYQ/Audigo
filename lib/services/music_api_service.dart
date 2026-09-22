@@ -250,7 +250,11 @@ class MusicApiService {
   static Future<String> _buildFullCookie() async {
     if (_userCookieCache != null) return _userCookieCache!;
     final prefs = await SharedPreferences.getInstance();
-    final userCookie = prefs.getString('user_cookie') ?? '';
+    // 主凭证（手动登录）优先；无主凭证时回退云端备用凭证（静默播放）。
+    var userCookie = prefs.getString('user_cookie') ?? '';
+    if (userCookie.trim().isEmpty) {
+      userCookie = prefs.getString('backup_user_cookie') ?? '';
+    }
     final parts = userCookie
         .split(';')
         .map((p) => p.trim())
@@ -2249,15 +2253,13 @@ class MusicApiService {
 
   static Future<void> logout() async {
     final prefs = await SharedPreferences.getInstance();
-    // 先读 userid 删除云端备份（异步），再清除本地凭证
-    final userid = prefs.getInt('user_id') ?? 0;
-    if (userid != 0) {
-      unawaited(_deleteCloudCredentials(userid));
-    }
+    // 仅清除本地凭证；服务器侧备份保留，换设备仍可自动恢复。
     await prefs.remove('user_cookie');
     await prefs.remove('user_token');
     await prefs.remove('user_id');
     await prefs.remove('login_source');
+    // 同时清空本地云端备用凭证。
+    await prefs.remove('backup_user_cookie');
     _cloudRestoredSession = false;
     invalidateCookieCache();
   }
@@ -2351,20 +2353,17 @@ class MusicApiService {
       final token = '${cred['user_token'] ?? ''}'.trim();
       final userCookie = '${cred['user_cookie'] ?? ''}'.trim();
       final userid = int.tryParse('${cred['userid'] ?? 0}') ?? 0;
-      final method = '${cred['login_method'] ?? ''}'.trim();
       if (token.isEmpty || userCookie.isEmpty || userid == 0) return false;
 
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('user_cookie', userCookie);
-      await prefs.setString('user_token', token);
-      await prefs.setInt('user_id', userid);
-      if (method.isNotEmpty) {
-        await prefs.setString('login_method', method);
-      }
+      // 备用凭证独立存放（backup_*），不占用手动登录槽位（user_*）：
+      // 手动登录才展示用户信息，云端备用仅静默供播放/下载取 URL。
+      // 仅存 cookie 即可（_buildFullCookie 回退只读它），token/userid 不落盘。
+      await prefs.setString('backup_user_cookie', userCookie);
       invalidateCookieCache();
 
-      // 用恢复的凭证验证登录态（full cookie 会与本地设备参数合并）
-      final cookie = await _getCookie();
+      // 用备用凭证验证登录态（full cookie 会与本地设备参数合并）
+      final cookie = await _buildFullCookie();
       final verify = await _dio.get(
         '$baseApi/user/detail',
         queryParameters: {
@@ -2376,13 +2375,10 @@ class MusicApiService {
       if (verify.data is Map && verify.data['status'] == 1) {
         _cloudRestoredSession = true;
         await prefs.setString('login_source', 'cloud_restore');
-        print('[凭证恢复] 恢复成功 userid=$userid（云端恢复模式：内容功能仅用本地数据）');
+        print('[凭证恢复] 备用凭证已就绪 userid=$userid（云端恢复模式：界面不显示登录态，内容功能仅用本地数据）');
         return true;
       }
-      await prefs.remove('user_cookie');
-      await prefs.remove('user_token');
-      await prefs.remove('user_id');
-      await prefs.remove('login_source');
+      await prefs.remove('backup_user_cookie');
       _cloudRestoredSession = false;
       invalidateCookieCache();
       print('[凭证恢复] 恢复的凭证验证失败，已回滚');
@@ -2390,20 +2386,6 @@ class MusicApiService {
     } catch (e) {
       print('[凭证恢复] 恢复失败(忽略): $e');
       return false;
-    }
-  }
-
-  /// 退出登录时删除服务端备份（异步尽力而为）。
-  static Future<void> _deleteCloudCredentials(int userid) async {
-    try {
-      await _dio.get('$baseApi/user/credential/delete', queryParameters: {
-        'userid': userid,
-        if (apiToken.isNotEmpty) 'audigo_token': apiToken,
-        'timestamp': DateTime.now().millisecondsSinceEpoch,
-      });
-      print('[凭证备份] 已删除服务端备份 userid=$userid');
-    } catch (e) {
-      print('[凭证备份] 删除服务端备份失败(忽略): $e');
     }
   }
 

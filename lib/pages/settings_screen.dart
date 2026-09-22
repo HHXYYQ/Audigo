@@ -21,22 +21,6 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  static const _settingDefaults = <String, Object>{
-    'audio_quality': 'flac',
-    'close_action': 'ask',
-    'playback_volume': 1.0,
-    'auto_play_next': true,
-    'gapless_playback': true,
-    'wifi_only_high_quality': false,
-    'download_lyrics': true,
-    'download_path': '',
-    'lyrics_font_size': 22,
-    'save_history': true,
-    'analytics_enabled': true,
-    'start_minimized': false,
-    'app_theme_mode': 0,
-  };
-
   String _selectedQuality = 'flac';
   String _closeAction = 'ask';
   double _volume = 1.0;
@@ -204,21 +188,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await _saveBool(key, value);
     if (!mounted) return;
     setState(updateState);
-    await player.reloadSettings();
-  }
-
-  Future<void> _refreshControllers() async {
-    final themeController = context.read<ThemeController>();
-    final player = context.read<AudioPlayerManager>();
-    await _loadSettings();
-    if (!mounted) return;
-    final prefs = await SharedPreferences.getInstance();
-    final themeIndex = (prefs.getInt('app_theme_mode') ?? 0).clamp(
-      0,
-      AppThemeMode.values.length - 1,
-    );
-    await themeController.setMode(AppThemeMode.values[themeIndex]);
-    if (!mounted) return;
     await player.reloadSettings();
   }
 

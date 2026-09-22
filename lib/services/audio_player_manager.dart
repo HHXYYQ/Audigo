@@ -151,14 +151,6 @@ class AudioPlayerManager extends ChangeNotifier {
     if (_shufflePosition < -1 || _shufflePosition >= _shuffleOrder.length) {
       _shufflePosition = -1;
     }
-    final legacyMode = prefs.getInt('player_play_mode');
-    if (legacyMode != null &&
-        !prefs.containsKey('player_shuffle_mode') &&
-        !prefs.containsKey('player_repeat_mode')) {
-      _shuffleMode = legacyMode == PlayMode.random.index;
-      _repeatMode =
-          legacyMode == PlayMode.loop.index ? RepeatMode.one : RepeatMode.off;
-    }
     if (_shuffleMode && !_isShuffleOrderValid()) {
       _generateShuffleOrder();
     }
@@ -522,7 +514,9 @@ class AudioPlayerManager extends ChangeNotifier {
     if (_trackEndHandling) return;
     final total = _totalDuration;
     if (total <= Duration.zero) return;
-    if (!_isPlaying) return;
+    // 自然结束时 playing 会被后端置回 false，不能因此跳过 EOF 兜底；
+    // 仅用户主动暂停时忽略。
+    if (!_isPlaying && _userPaused) return;
     // 留 150ms 余量：部分后端末帧位置会略超总时长。
     if (position < total - const Duration(milliseconds: 150)) return;
     // 二次确认：completed 状态直接成立；否则短暂等待后核对位置。
@@ -531,7 +525,7 @@ class AudioPlayerManager extends ChangeNotifier {
       return;
     }
     Future<void>.delayed(const Duration(milliseconds: 300), () {
-      if (!_isPlaying || _trackEndHandling) return;
+      if ((!_isPlaying && _userPaused) || _trackEndHandling) return;
       final latest = _currentPosition;
       if (latest >= total - const Duration(milliseconds: 150)) {
         if (_player.processingState == ProcessingState.completed ||
@@ -571,6 +565,28 @@ class AudioPlayerManager extends ChangeNotifier {
       if (now.difference(_lastPositionAdvanceAt) < limit) {
         return;
       }
+      // 位置停在曲末：多为自然结束但 completed 事件丢失（此时 playing 已被
+      // 置 false，_maybeTrackEnded 兜底可能未覆盖）。按切歌处理，
+      // 绝不当作解码损坏重放同一首。
+      final atEnd = _totalDuration > Duration.zero &&
+          _lastStallCheckPosition >=
+              _totalDuration - const Duration(milliseconds: 800);
+      final gaplessMid = _gaplessSource != null &&
+          (_player.currentIndex ?? 0) < _gaplessSongIndexes.length - 1;
+      if (atEnd && gaplessMid) {
+        // gapless 源内部还有下一曲：曲末静止属正常换源过渡，等待播放器推进。
+        return;
+      }
+      if (atEnd) {
+        print('播放调试: 位置已到曲末，completed 丢失兜底切歌');
+        _stallWatchdogTimer?.cancel();
+        _handleTrackEnded();
+        return;
+      }
+      // 歌曲从未真正出声（位置未越过 3 秒）：慢网缓冲中而非解码损坏，
+      // 不重放同一首，直接走下方切歌/停止逻辑。
+      final songStarted =
+          _lastStallCheckPosition > const Duration(seconds: 3);
       final hasNext = _autoPlayNext &&
           (_shuffleMode ||
               _repeatMode == RepeatMode.all ||
@@ -581,7 +597,8 @@ class AudioPlayerManager extends ChangeNotifier {
       // 换低音质重试：非 128k 音质遇到解码停滞，多半是 CDN 高音质源文件
       // 本身损坏（MD5 校验通过但内容坏），强制 128k 重放当前歌；
       // 128k 仍停滞（已记录过）才走跳歌/停止逻辑。
-      if (song != null &&
+      if (songStarted &&
+          song != null &&
           song.hash.isNotEmpty &&
           !_brokenQualityHashes.contains(song.hash)) {
         _brokenQualityHashes.add(song.hash);
@@ -861,13 +878,12 @@ class AudioPlayerManager extends ChangeNotifier {
       unawaited(_fetchLyricsWithRetry(song, requestId));
     }
 
-    // 3. 优先同步缓存整首歌曲，再播放本地文件。
-    //    开启开关可在设置关闭整首缓存而直接流式播放。
-    File? audioFile;
+    // 3. 无可用播放地址则结束；开启整首缓存时后台预取，本次直接流式播放。
     if (urls.isEmpty) {
       print('播放调试: 无法获取播放URL');
-      // 未登录时本地没有该音频，前端提示未登录。
-      if (!await MusicApiService.isLoggedIn()) {
+      // 无主凭证且无云端备用凭证时本地没有该音频，前端提示未登录。
+      if (!await MusicApiService.isLoggedIn() &&
+          !MusicApiService.isCloudRestoredSession) {
         _showNotice('未登录：本地没有该歌曲，请登录后再播放在线歌曲');
       }
       _processingState = ProcessingState.idle;
@@ -882,69 +898,7 @@ class AudioPlayerManager extends ChangeNotifier {
       print('播放调试: 设置已关闭整首缓存，直接流式播放');
     }
 
-    if (audioFile != null && requestId == _playRequestId) {
-      final localAudio = audioFile;
-      var localOk = false;
-      try {
-        print('播放调试: 本地音频已就绪 ${localAudio.path}');
-        _clearGaplessState();
-        // Windows 上 just_audio 加载本地文件可能较慢或卡住（Media
-        // Foundation 异步初始化），用 6 秒超时避免永久阻塞；
-        // 超时/失败后重置播放器并回退远程播放。
-        // 源替换走串行队列并二次校验请求有效性，防止旧请求
-        // 覆盖新歌播放源（UI 是新歌、实际播出旧歌的竞态）。
-        final loaded = await _runExclusive<bool>(
-          () => requestId == _playRequestId,
-          () async {
-            _localSourceActive = true;
-            if (_gaplessPlayback) {
-              // gapless 源：当前曲 + 后台预加载下一首，实现无缝切歌。
-              _gaplessSource = ConcatenatingAudioSource(
-                useLazyPreparation: true,
-                children: [AudioSource.file(localAudio.path)],
-              );
-              _gaplessSongIndexes
-                ..clear()
-                ..add(_currentIndex);
-              _preparingSourceIndex = null;
-              await _player.setAudioSource(_gaplessSource!);
-            } else {
-              _clearGaplessState();
-              await _player.pause();
-              await _player.setFilePath(localAudio.path).timeout(
-                    const Duration(seconds: 6),
-                    onTimeout: () => throw TimeoutException('本地音频加载超时'),
-                  );
-            }
-            return true;
-          },
-        );
-        if (requestId != _playRequestId) return;
-        if (loaded != true) return;
-        unawaited(_player.play());
-        // 显式启动看门狗：解码损坏时后端可能不发出 playing=true 状态，
-        // 依赖状态事件启动会漏掉。
-        _startStallWatchdog();
-        print('播放调试: 本地音频播放已启动');
-        await MusicApiService.addPlayHistory(song);
-        _prepareGaplessNext(requestId);
-        _finishPreparing(requestId);
-        localOk = true;
-      } catch (e) {
-        print('播放调试: 本地播放器启动失败: $e');
-      }
-      if (!localOk) {
-        // 超时/失败后重置播放器状态，避免后续 setAudioSource 卡死。
-        try {
-          await _player.stop();
-          _clearGaplessState();
-        } catch (_) {}
-      } else {
-        return;
-      }
-    }
-
-    // 缓存下载或本地播放器启动失败时才回退远程流。
+    // 远程流式播放。
     final headers = {
       'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
