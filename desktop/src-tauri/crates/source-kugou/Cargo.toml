@@ -1,0 +1,25 @@
+[package]
+name = "source-kugou"
+version = "0.1.0"
+edition = "2021"
+description = "AudiGo 酷狗概念版音源：设备注册、扫码登录、播放地址（最高音质优先）、歌词、搜索"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "gzip"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+md-5 = "0.10"
+aes = "0.8"
+cbc = "0.1"
+cipher = { version = "0.4", features = ["block-padding"] }
+base64 = "0.22"
+rsa = "0.9"
+rand = "0.8"
+url = "2"
+flate2 = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+audigo-core = { path = "../core" }

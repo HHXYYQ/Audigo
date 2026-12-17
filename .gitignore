@@ -1,47 +1,42 @@
-# Miscellaneous
-*.class
+# Logs
 *.log
-*.pyc
-*.swp
-.DS_Store
-.atom/
-.buildlog/
-.history
-.svn/
-migrate_working_dir/
 
-# IntelliJ related
+# Editor / IDE
+.idea/
 *.iml
 *.ipr
 *.iws
-.idea/
+.vscode/
 
-# The .vscode folder contains launch configuration and tasks you configure in
-# VS Code which you may wish to be included in version control, so this line
-# is commented out by default.
-#.vscode/
-
-# Flutter/Dart/Pub related
-**/doc/api/
-**/ios/Flutter/.last_build_id
-.dart_tool/
-.flutter-plugins
-.flutter-plugins-dependencies
-.pub-cache/
-.pub/
-/build/
-
-# Symbolication related
-app.*.symbols
-
-# Obfuscation related
-app.*.map.json
-
-# Android Studio will place build artifacts here
-/android/app/debug
-/android/app/profile
-/android/app/release
+# OS
+.DS_Store
+Thumbs.db
 
 # 本机运行产生的文件
 .task/
 .trae/
+.window_pos.txt
+.workbuddy/
+
+# 前端（desktop/）
+desktop/node_modules/
+desktop/dist/
+*.local
+
+# Rust（desktop/src-tauri/）
+desktop/src-tauri/target/
+
+# 本机打包/发布产物（体积很大，不入库）
+installer/
+release/
+
+# 探针产生的截图与运行数据备份
+probe/*
+!probe/*.mjs
+!probe/*.py
+!probe/*.ps1
+!probe/*.html
+
+# 文档里的大截图
+docs/*.png
+docs/*.jpg

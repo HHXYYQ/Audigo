@@ -1,0 +1,89 @@
+/* ==========================================================================
+   AudiGo Design Tokens — 参考酷狗概念版：近黑底 + 高饱和品牌蓝 + 大圆角
+   所有组件只允许使用变量，不允许出现硬编码色值
+   ========================================================================== */
+
+:root {
+  /* 品牌色 */
+  --brand: #00a6ff;
+  --brand-hover: #3eb8ff;
+  --brand-press: #0092e0;
+  --brand-soft: rgba(0, 166, 255, 0.12);
+  --brand-softer: rgba(0, 166, 255, 0.06);
+  --brand-glow: rgba(0, 166, 255, 0.32);
+
+  /* 语义色 */
+  --danger: #ff5f56;
+  --success: #30d158;
+  --warning: #ffc043;
+
+  /* 圆角 */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-pill: 999px;
+
+  /* 尺寸 */
+  --titlebar-h: 48px;
+  --sidebar-w: 155px;
+  --sidebar-w-collapsed: 72px;
+  --player-h: 76px;
+  --right-panel-w: 320px;
+
+  /* 动效 */
+  --ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur: 200ms;
+  --dur-slow: 320ms;
+
+  /* 字体 */
+  --font: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Segoe UI',
+    system-ui, -apple-system, sans-serif;
+  --font-num: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
+}
+
+html[data-theme='dark'] {
+  --bg: #08080a;
+  --bg-deep: #050506;
+  --surface: #121215;
+  --surface-2: #17171c;
+  --surface-3: #1e1e25;
+  --surface-hover: rgba(255, 255, 255, 0.055);
+  --surface-active: rgba(255, 255, 255, 0.09);
+  --border: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.12);
+  --text: #f2f3f5;
+  --text-2: #9ba0a8;
+  --text-3: #6b7079;
+  --text-inverse: #08080a;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.55);
+  --glass: rgba(18, 18, 21, 0.72);
+  --scrim: rgba(0, 0, 0, 0.6);
+  --skeleton: linear-gradient(90deg, #17171c 25%, #1f1f26 37%, #17171c 63%);
+}
+
+html[data-theme='light'] {
+  --bg: #f6f7f9;
+  --bg-deep: #eceef2;
+  --surface: #ffffff;
+  --surface-2: #f2f3f6;
+  --surface-3: #e9ebf0;
+  --surface-hover: rgba(0, 0, 0, 0.045);
+  --surface-active: rgba(0, 0, 0, 0.075);
+  --border: rgba(0, 0, 0, 0.07);
+  --border-strong: rgba(0, 0, 0, 0.12);
+  --text: #101114;
+  --text-2: #5f646c;
+  --text-3: #9298a1;
+  --text-inverse: #ffffff;
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-md: 0 8px 24px rgba(16, 24, 40, 0.08);
+  --shadow-lg: 0 24px 64px rgba(16, 24, 40, 0.12);
+  --glass: rgba(255, 255, 255, 0.78);
+  --scrim: rgba(0, 0, 0, 0.35);
+  --skeleton: linear-gradient(90deg, #e9ebf0 25%, #f3f4f7 37%, #e9ebf0 63%);
+}

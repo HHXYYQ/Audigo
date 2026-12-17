@@ -1,0 +1,35 @@
+{
+  "name": "audigo-desktop",
+  "private": true,
+  "version": "2.0.0",
+  "type": "module",
+  "description": "AudiGo 桌面版 · Tauri 2 + Vue 3",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "app:dev": "tauri dev",
+    "app:build": "tauri build",
+    "app:build:portable": "tauri build --no-bundle"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.9.0",
+    "pinia": "^3.0.3",
+    "qrcode": "^1.5.4",
+    "reka-ui": "^2.12.0",
+    "vue": "^3.5.22",
+    "vue-router": "^4.5.1"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.9.0",
+    "@types/qrcode": "^1.5.6",
+    "@vitejs/plugin-vue": "^6.0.1",
+    "typescript": "~5.9.3",
+    "vite": "^7.1.7",
+    "vitest": "^5.1.2",
+    "vue-tsc": "^3.0.8"
+  }
+}
