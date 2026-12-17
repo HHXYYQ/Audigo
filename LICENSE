@@ -1,6 +1,21 @@
 MIT License
 
-Copyright (c) 2025 HJH
+Copyright (c) 2026 HJH
+
+适用范围与第三方权利
+--------------------
+
+本 MIT 许可证仅适用于本项目的播放器源代码（客户端程序本身），不适用于本项目
+所接入或呈现的任何第三方内容与服务。
+
+- 音乐数据、曲库信息、歌词、封面图片、音频流以及酷狗概念版的接口与服务，
+  其版权及相关权利均归广州酷狗计算机科技有限公司（酷狗音乐）或相应权利人所有。
+- 本项目不包含也不分发任何音乐资源，所有内容均通过公开接口在线获取，仅供
+  个人学习研究使用。请支持正版音乐；如权利人有异议，请联系作者删除相关内容。
+- 本项目与酷狗音乐官方无任何关联，亦未获得其授权或背书。
+
+第三方依赖（如 Tauri、Vue、Rust crates 等）按其各自的许可证发布，不受本 MIT
+许可证覆盖。
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
